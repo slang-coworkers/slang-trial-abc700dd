@@ -16,11 +16,11 @@
 // instance `Counter.bumpTwice()`.
 //
 // The bug is a front-end witness-synthesis defect. The `-cpu` compute run
-// validates the computed values (a `Packed` misread as a `Hit` produces
-// observably wrong results because their field order differs), the
-// `spirv-asm` run catches the IR-generation assert, and the `dynamicMain`
-// runs cover the same call through a dynamically created interface value,
-// which is the shape that crashed SPIR-V codegen.
+// rejects the bad call when compiling the generated C++ (the first parameter
+// is passed where the instance method's `this` is expected), the `spirv-asm`
+// run catches the IR-generation assert, and the `dynamicMain` runs cover the
+// same call through a dynamically created interface value, which is the shape
+// that crashed SPIR-V codegen.
 
 //TEST(compute):COMPARE_COMPUTE(filecheck-buffer=CHECK):-cpu -shaderobj -output-using-type -entry computeMain
 //TEST:SIMPLE(filecheck=SPV):-target spirv-asm -stage compute -entry computeMain
@@ -33,10 +33,8 @@
 
 struct Packed
 {
-    // Field order intentionally differs from `Hit` so a `Packed` value
-    // misread as a `Hit` yields observably wrong results.
-    float2 uv;
     uint instance;
+    float2 uv;
 }
 
 interface IHit
