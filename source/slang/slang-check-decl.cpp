@@ -7655,8 +7655,8 @@ bool SemanticsVisitor::trySynthesizeMethodRequirementWitness(
         removeNonStaticLookupItems(baseOverloadedExpr->lookupResult2);
 
         // If no static candidates remain, check if a non-static method can satisfy
-        // this static requirement when the first parameter type matches the conforming
-        // type (i.e. the 'This' type). In that case, we can synthesize a static wrapper
+        // this static requirement when the first parameter can serve as the `this`
+        // of that non-static method. In that case, we can synthesize a static wrapper
         // that calls the non-static method on the first argument.
         //
         // E.g.:
@@ -7666,6 +7666,15 @@ bool SemanticsVisitor::trySynthesizeMethodRequirementWitness(
         // Synthesized:
         //      static int $__syn_method(MyStruct val, int x) { return val.method(x); }
         //
+        // The wrapper is only sound when the first parameter can actually serve as the
+        // `this` of the retained instance methods: the synthesized call below uses that
+        // parameter as the base of a member reference, and overload resolution never
+        // re-checks such a base against the callee's `this` type (member lookup
+        // normally guarantees that invariant by construction). A first parameter of any
+        // other type would forward a wrong-typed `this` to the callee, so we require
+        // the first argument's type to be the `this` type of every retained candidate,
+        // and leave any other shape to the default-implementation fallback.
+        //
         if (!baseOverloadedExpr->lookupResult2.isValid() && synArgs.getCount() > 0)
         {
             // Restore the full lookup result and keep only non-static items.
@@ -7673,12 +7682,49 @@ bool SemanticsVisitor::trySynthesizeMethodRequirementWitness(
             removeStaticLookupItems(baseOverloadedExpr->lookupResult2);
             if (baseOverloadedExpr->lookupResult2.isValid())
             {
-                nonStaticSatisfiesStatic = true;
-                // Use the first synArg (corresponding to the first parameter
-                // of the static requirement) as the base expression for the
-                // member method call.
-                baseOverloadedExpr->base = synArgs[0];
-                synArgs.removeAt(0);
+                bool firstArgCanBeThis = true;
+                for (auto item : baseOverloadedExpr->lookupResult2)
+                {
+                    auto itemDecl = item.declRef.getDecl();
+                    if (auto genericDecl = as<GenericDecl>(itemDecl))
+                        itemDecl = getInner(genericDecl);
+                    if (!as<CallableDecl>(itemDecl))
+                    {
+                        firstArgCanBeThis = false;
+                        break;
+                    }
+                    Type* calleeThisType = nullptr;
+                    if (auto funcAliasDeclRef = item.declRef.as<FuncAliasDecl>())
+                    {
+                        // An alias is called through its target, so the `this`
+                        // the first argument must supply is the target's.
+                        auto targetDeclRef = substituteDeclRef(
+                                                 SubstitutionSet(item.declRef),
+                                                 m_astBuilder,
+                                                 funcAliasDeclRef.getDecl()->targetDeclRef)
+                                                 .as<FunctionDeclBase>();
+                        if (targetDeclRef)
+                            calleeThisType = getTypeForThisExpr(this, targetDeclRef).type;
+                    }
+                    else
+                    {
+                        calleeThisType = calcThisType(item.declRef.getParent());
+                    }
+                    if (!calleeThisType || !calleeThisType->equals(synArgs[0]->type.type))
+                    {
+                        firstArgCanBeThis = false;
+                        break;
+                    }
+                }
+                if (firstArgCanBeThis)
+                {
+                    nonStaticSatisfiesStatic = true;
+                    // Use the first synArg (corresponding to the first parameter
+                    // of the static requirement) as the base expression for the
+                    // member method call.
+                    baseOverloadedExpr->base = synArgs[0];
+                    synArgs.removeAt(0);
+                }
             }
         }
     }
